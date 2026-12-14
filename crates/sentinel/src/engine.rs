@@ -9,15 +9,103 @@ use tracing::{Instrument as _, Span, field};
 use url::Url;
 
 /// The result of checking a proposed transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// TODO: `context` is not read until the verdict store persists it (phase 3 of
+// the sentinel ruling context epic), which removes this allow.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckOutcome {
     /// The transaction should receive an approving vote.
-    Approved,
+    Approved {
+        /// Optional free-text context supplied by the engine.
+        context: Option<RulingContext>,
+    },
     /// The transaction should receive a denying vote citing this rule.
-    Denied(RuleId),
+    Denied {
+        /// The Charter rule that was violated.
+        rule: RuleId,
+        /// Optional free-text context supplied by the engine.
+        context: Option<RulingContext>,
+    },
     /// There is no trustworthy verdict, so the request is dropped unanswered
     /// rather than guessed at.
     Unknown,
+}
+
+#[cfg(test)]
+impl CheckOutcome {
+    /// An approval without context.
+    pub const fn approved() -> Self {
+        Self::Approved { context: None }
+    }
+
+    /// A denial citing `rule` without context.
+    pub const fn denied(rule: RuleId) -> Self {
+        Self::Denied {
+            rule,
+            context: None,
+        }
+    }
+}
+
+/// The maximum size, in UTF-8 bytes, of a [`RulingContext`].
+pub const MAX_RULING_CONTEXT_BYTES: usize = 1024;
+
+/// Free-text context an engine attaches to its ruling, explaining it beyond
+/// the cited rule.
+///
+/// Guaranteed to be non-empty and at most [`MAX_RULING_CONTEXT_BYTES`] bytes.
+// TODO: unused until the engine response carries context (phase 3 of the
+// sentinel ruling context epic), which removes this allow.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RulingContext(String);
+
+/// The reason a string is not a valid [`RulingContext`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidRulingContext {
+    #[error("ruling context is empty")]
+    Empty,
+    #[error("ruling context is too long")]
+    TooLong,
+}
+
+#[allow(dead_code)]
+impl RulingContext {
+    /// Validates `context`, rejecting empty and oversized values. A thin
+    /// generic wrapper around the [`TryFrom<String>`] implementation, so the
+    /// validation itself is not monomorphized per argument type.
+    pub fn new(context: impl Into<String>) -> Result<Self, InvalidRulingContext> {
+        Self::try_from(context.into())
+    }
+
+    /// The context text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RulingContext {
+    type Error = InvalidRulingContext;
+
+    fn try_from(context: String) -> Result<Self, Self::Error> {
+        if context.is_empty() {
+            Err(InvalidRulingContext::Empty)
+        } else if context.len() > MAX_RULING_CONTEXT_BYTES {
+            Err(InvalidRulingContext::TooLong)
+        } else {
+            Ok(Self(context))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RulingContext {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let context = String::deserialize(deserializer)?;
+        Self::try_from(context).map_err(de::Error::custom)
+    }
 }
 
 /// A Safenet Arbitration Charter rule citation.
@@ -178,10 +266,17 @@ impl SecurityCheck {
                 async { request.send().await?.error_for_status()?.json().await }.await;
 
             let (outcome, verdict) = match result {
-                Ok(Response::Secure) => (CheckOutcome::Approved, EngineCheckVerdict::Secure),
-                Ok(Response::Insecure { rule }) => {
-                    (CheckOutcome::Denied(rule), EngineCheckVerdict::Insecure)
-                }
+                Ok(Response::Secure) => (
+                    CheckOutcome::Approved { context: None },
+                    EngineCheckVerdict::Secure,
+                ),
+                Ok(Response::Insecure { rule }) => (
+                    CheckOutcome::Denied {
+                        rule,
+                        context: None,
+                    },
+                    EngineCheckVerdict::Insecure,
+                ),
                 Ok(Response::Abstain) => (CheckOutcome::Unknown, EngineCheckVerdict::Abstain),
                 // A failed request is *not* treated as approval or denial: an
                 // unreachable or malfunctioning sentinel engine isn't evidence
@@ -213,6 +308,31 @@ mod tests {
         sync::oneshot,
         time,
     };
+
+    #[test]
+    fn ruling_context_accepts_the_maximum_size() {
+        let context = "a".repeat(MAX_RULING_CONTEXT_BYTES);
+        assert_eq!(
+            RulingContext::new(context.clone()).unwrap().as_str(),
+            context
+        );
+    }
+
+    #[test]
+    fn ruling_context_rejects_empty_and_oversized() {
+        assert_eq!(RulingContext::new(""), Err(InvalidRulingContext::Empty));
+        assert_eq!(
+            RulingContext::new("a".repeat(MAX_RULING_CONTEXT_BYTES + 1)),
+            Err(InvalidRulingContext::TooLong)
+        );
+    }
+
+    #[test]
+    fn ruling_context_deserialization_is_validated() {
+        let context: RulingContext = serde_json::from_str(r#""because""#).unwrap();
+        assert_eq!(context.as_str(), "because");
+        assert!(serde_json::from_str::<RulingContext>(r#""""#).is_err());
+    }
 
     /// Serves `body` (with `status`, e.g. `"200 OK"`) after a `delay` to
     /// the single request a test sends, on a one-shot localhost listener.
@@ -311,7 +431,7 @@ mod tests {
                 .security_check(BlockNumberOrTag::Number(1), &SafeTransaction::default())
                 .execute()
                 .await,
-            CheckOutcome::Approved
+            CheckOutcome::approved()
         );
     }
 
@@ -324,7 +444,7 @@ mod tests {
                 .security_check(BlockNumberOrTag::Number(1), &SafeTransaction::default())
                 .execute()
                 .await,
-            CheckOutcome::Denied(RuleId::new(4, 6))
+            CheckOutcome::denied(RuleId::new(4, 6))
         );
     }
 
@@ -337,7 +457,7 @@ mod tests {
                 .security_check(BlockNumberOrTag::Number(1), &SafeTransaction::default())
                 .execute()
                 .await,
-            CheckOutcome::Denied(RuleId::new(42, 1337))
+            CheckOutcome::denied(RuleId::new(42, 1337))
         );
     }
 

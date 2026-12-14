@@ -204,8 +204,8 @@ impl SentinelTransition {
         };
 
         let (approve, reason) = match outcome {
-            CheckOutcome::Approved => (true, String::new()),
-            CheckOutcome::Denied(rule) => (false, rule.to_string()),
+            CheckOutcome::Approved { .. } => (true, String::new()),
+            CheckOutcome::Denied { rule, .. } => (false, rule.to_string()),
             // Our bond is locked, but without the verdict we can't reveal.
             // Keep the request so `handle_block_advance` finalizes it once the
             // reveal deadline passes, like a missed reveal, and the unslashed
@@ -1683,7 +1683,7 @@ mod tests {
         );
 
         // The engine check approves; the provisional decision becomes final.
-        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         assert_eq!(
             state.0[&id],
             RequestState::WaitingForRequest {
@@ -1917,7 +1917,7 @@ mod tests {
 
         // The engine approves; the commitment tally starts from the commit
         // already seen onchain.
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(4, committed_event(id, self_address(), 500u64))),
@@ -2059,7 +2059,7 @@ mod tests {
         let svc = transition();
         let (id, state) = setup_own_commitment_during_engine_check(&svc, B256::repeat_byte(0x16));
 
-        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         assert!(commands.is_empty());
         assert_eq!(
             state.0[&id],
@@ -2201,7 +2201,7 @@ mod tests {
                 ),
             )),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(3, committed_event(id, self_address(), 500u64))),
@@ -2275,7 +2275,7 @@ mod tests {
             State::default(),
             Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(
@@ -2574,7 +2574,7 @@ mod tests {
             State::default(),
             Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(
@@ -2667,7 +2667,7 @@ mod tests {
             State::default(),
             Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(
@@ -2757,7 +2757,7 @@ mod tests {
             State::default(),
             Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let (state, _) = svc.apply_transition(
             state,
             Message::Event(log(
@@ -2822,7 +2822,7 @@ mod tests {
         let id = B256::repeat_byte(0x09);
 
         let (state, commands) =
-            resolve_engine_check(&svc, State::default(), id, CheckOutcome::Approved);
+            resolve_engine_check(&svc, State::default(), id, CheckOutcome::approved());
 
         assert!(commands.is_empty());
         assert!(!state.0.contains_key(&id));
@@ -2843,7 +2843,7 @@ mod tests {
         assert_eq!(commands, vec![engine_check_effect(id, TO, 1)]);
 
         let rule = RuleId::new(4, 6);
-        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::Denied(rule));
+        let (state, commands) = resolve_engine_check(&svc, state, id, CheckOutcome::denied(rule));
         assert_eq!(
             state.0[&id],
             RequestState::WaitingForRequest {
@@ -2911,7 +2911,7 @@ mod tests {
     fn new_request_before_engine_check_approval_starts_voting_on_resume() {
         assert_new_request_before_engine_check(
             B256::repeat_byte(0x0a),
-            CheckOutcome::Approved,
+            CheckOutcome::approved(),
             true,
             REASON,
         );
@@ -2923,7 +2923,7 @@ mod tests {
         let reason = rule.to_string();
         assert_new_request_before_engine_check(
             B256::repeat_byte(0x0b),
-            CheckOutcome::Denied(rule),
+            CheckOutcome::denied(rule),
             false,
             &reason,
         );
@@ -3027,7 +3027,7 @@ mod tests {
         assert!(!state.0.contains_key(&request_open));
 
         let (state, commands) =
-            resolve_engine_check(&svc, state, request_open, CheckOutcome::Approved);
+            resolve_engine_check(&svc, state, request_open, CheckOutcome::approved());
         assert!(commands.is_empty());
         assert!(!state.0.contains_key(&request_open));
     }
@@ -3045,11 +3045,11 @@ mod tests {
             State::default(),
             Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
         );
-        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::Approved);
+        let (state, _) = resolve_engine_check(&svc, state, id, CheckOutcome::approved());
         let advanced = state.0[&id].clone();
 
         let (state, _) =
-            resolve_engine_check(&svc, state, id, CheckOutcome::Denied(RuleId::new(42, 1337)));
+            resolve_engine_check(&svc, state, id, CheckOutcome::denied(RuleId::new(42, 1337)));
         assert_eq!(state.0[&id], advanced);
     }
 }
