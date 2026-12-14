@@ -433,6 +433,22 @@ while true; do
 done
 echo "OK: both sentinels revealed opposing votes and the request froze."
 
+# The engine supplies no context, so each revealed `reason` is exactly the rule
+# ID for a denial and empty for an approval (docs/sentinel-engine.md).
+revealed_reason() {
+	local request_id=$1 sentinel=$2 data
+	data=$(cast logs --rpc-url "$RPC_URL" --json --from-block 0 --address "$ORACLE" \
+		'Revealed(bytes32 indexed,address indexed,bool,uint96,string)' "$request_id" "$sentinel" | jq -r '.[0].data')
+	cast abi-decode --json "f()(bool,uint96,string)" "$data" | jq -r '.[2]'
+}
+REASON_A=$(revealed_reason "$DISPUTE_REQUEST_ID" "$SENTINEL_A_ADDR")
+REASON_B=$(revealed_reason "$DISPUTE_REQUEST_ID" "$SENTINEL_B_ADDR")
+if [ "$REASON_A" != "" ] || [ "$REASON_B" != "R-4.6" ]; then
+	echo "FAILED: unexpected revealed reasons: A='$REASON_A' (want ''), B='$REASON_B' (want 'R-4.6')"
+	exit 1
+fi
+echo "OK: revealed reasons are '' (sentinel A) and 'R-4.6' (sentinel B)."
+
 # --- 12. Arbitrate: rule for the approving side (sentinel A), against sentinel B ---
 echo "Resolving the dispute in favor of the approving side..."
 cast send --rpc-url "$RPC_URL" --private-key "$DEPLOYER_PK" "$ORACLE" \

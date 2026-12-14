@@ -92,6 +92,10 @@ docker run --name safenet-sentinel \
     --config-file=sentinel.toml
 ```
 
+## Revealed Reason
+
+When a sentinel reveals its vote, it also publishes a `reason` onchain (in the `Revealed` event). For a denial, the first line is the ID of the violated Charter rule (e.g. `R-4.6`); for an approval it is empty. If the sentinel engine supplies free-text context (a rationale or precedent references, at most 1024 bytes), it is appended after the rule ID and a newline (or is the whole `reason` for an approval). The reason is part of the vote's commitment, so it cannot change between commit and reveal. See [sentinel engine documentation](./sentinel-engine.md#responsibilities-and-trust-boundary) for the exact format.
+
 ## Bonds
 
 Each `commit` puts up a bond in the fee token. The sentinel tracks every request it has committed to until its own `claim` for that request lands onchain, so that the bond (minus any slash) and its fee share are returned:

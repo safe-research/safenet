@@ -1229,15 +1229,42 @@ contract SentinelOracleTest is Test {
     /// @notice Parity vector shared with `crates/sentinel/src/hashing.rs`'s `commit_hash_parity`
     /// test — keep both in sync if either implementation or expected hash changes.
     /// Inputs: sentinel=0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045, requestId=1, approve=true,
-    /// salt=keccak256("test-salt"), reason="destination is not blocklisted".
+    /// salt=keccak256("test-salt"), reason="R-4.6\nTarget is blocklisted — see precedent #12 🚫" (newline, multi-byte UTF-8).
     function test_HashCommitment_ParityWithRustImplementation() public view {
         address sentinel = 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045;
         bytes32 requestId = bytes32(uint256(1));
         bytes32 salt = 0x8bcfa1e0aed22543ed44d41a95e315383294a18f9fb6e67ee082afcd585a6ff1;
 
-        bytes32 hash = oracle.hashCommitment(sentinel, requestId, true, salt, "destination is not blocklisted");
+        bytes32 hash = oracle.hashCommitment(
+            sentinel, requestId, true, salt, unicode"R-4.6\nTarget is blocklisted — see precedent #12 🚫"
+        );
 
-        assertEq(hash, bytes32(0x109cc7dede05c71271a7347e049111921bc1f9f5b8f43d724c24ffbf4b1bdb6c));
+        assertEq(hash, bytes32(0x19b9989779bacfbfa35f60fae13aeac95cb59f1c32db5baf3e6d12445d50f581));
+    }
+
+    /// @notice A sentinel may reveal "R-4.6\n" followed by a maximum-size (1024 byte) engine context.
+    /// The reason must be emitted verbatim and the reveal must stay well within the sentinel's
+    /// fixed reveal gas limit (250_000, see `crates/sentinel`).
+    function test_Reveal_MaxSizeReasonWithContext_EmitsVerbatimWithinGasLimit() public {
+        bytes memory context = new bytes(1024);
+        for (uint256 i = 0; i < context.length; i++) {
+            context[i] = "x";
+        }
+        string memory reason = string.concat("R-4.6\n", string(context));
+        assertEq(bytes(reason).length, 6 + 1024);
+
+        _postRequest();
+        _commit(sentinel1, false, SALT_1, reason);
+        _advancePastCommitDeadline();
+
+        vm.expectEmit(true, true, false, true, address(oracle));
+        emit SentinelOracleCommitmentMap.Revealed(REQUEST_ID, sentinel1, false, BOND_TARGET, reason);
+        uint256 gasBefore = gasleft();
+        _reveal(sentinel1, false, SALT_1, reason);
+        uint256 gasUsed = gasBefore - gasleft();
+
+        emit log_named_uint("reveal gas with 1024-byte context", gasUsed);
+        assertLt(gasUsed, 200_000);
     }
 
     function test_Reveal_WithoutCommit_Reverts() public {
