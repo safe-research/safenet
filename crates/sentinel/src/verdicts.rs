@@ -23,7 +23,7 @@
 //! boundary state snapshots are pruned to - so a proposal the state machine can
 //! still replay always finds its verdict.
 
-use crate::engine::{CheckOutcome, RuleId};
+use crate::engine::{CheckOutcome, InvalidRulingContext, RuleId, RulingContext};
 use alloy::{hex::ToHexExt, primitives::B256};
 use sqlx::sqlite::SqlitePool;
 use std::num::TryFromIntError;
@@ -37,6 +37,9 @@ pub enum Error {
     /// A stored rule citation could not be parsed.
     #[error("invalid stored rule ID `{0}`")]
     InvalidRule(String),
+    /// A stored ruling context is not valid.
+    #[error("invalid stored ruling context: {0}")]
+    InvalidContext(#[from] InvalidRulingContext),
     /// An arithmetic overflow converting an integer to the database format.
     #[error("integer conversion overflow")]
     Overflow,
@@ -58,16 +61,31 @@ impl VerdictStore {
     /// Creates the store backed by `pool`, creating its table if absent.
     pub async fn new(pool: SqlitePool) -> Result<Self, Error> {
         // `rule` is the cited rule of a denying verdict, `NULL` meaning an
-        // approving one.
+        // approving one. `context` is the engine's optional free text, `NULL`
+        // meaning none.
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS engine_verdicts (
                  request_id TEXT    NOT NULL PRIMARY KEY,
                  block      INTEGER NOT NULL,
-                 rule       TEXT
+                 rule       TEXT,
+                 context    TEXT
              )",
         )
         .execute(&pool)
         .await?;
+
+        // Databases created before `context` existed are migrated in place.
+        let has_context = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM pragma_table_info('engine_verdicts') WHERE name = 'context'",
+        )
+        .fetch_one(&pool)
+        .await?
+            > 0;
+        if !has_context {
+            sqlx::query("ALTER TABLE engine_verdicts ADD COLUMN context TEXT")
+                .execute(&pool)
+                .await?;
+        }
 
         Ok(Self { pool })
     }
@@ -76,16 +94,16 @@ impl VerdictStore {
     /// been recorded yet. A recorded verdict is retained at least as long as
     /// one for a proposal seen in `block`.
     pub async fn get(&self, request_id: B256, block: u64) -> Result<Option<CheckOutcome>, Error> {
-        sqlx::query_scalar::<_, Option<String>>(
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
             "UPDATE engine_verdicts SET block = MAX(block, ?)
              WHERE request_id = ?
-             RETURNING rule",
+             RETURNING rule, context",
         )
         .bind(i64::try_from(block)?)
         .bind(key(request_id))
         .fetch_optional(&self.pool)
         .await?
-        .map(decode)
+        .map(|(rule, context)| decode(rule, context))
         .transpose()
     }
 
@@ -102,22 +120,23 @@ impl VerdictStore {
         block: u64,
         outcome: CheckOutcome,
     ) -> Result<CheckOutcome, Error> {
-        let rule = match &outcome {
-            CheckOutcome::Approved { .. } => None,
-            CheckOutcome::Denied { rule, .. } => Some(rule.to_string()),
+        let (rule, context) = match &outcome {
+            CheckOutcome::Approved { context } => (None, context),
+            CheckOutcome::Denied { rule, context } => (Some(rule.to_string()), context),
             CheckOutcome::Unknown => return Ok(outcome),
         };
-        let stored = sqlx::query_scalar::<_, Option<String>>(
-            "INSERT INTO engine_verdicts (request_id, block, rule) VALUES (?, ?, ?)
+        let (rule, context) = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "INSERT INTO engine_verdicts (request_id, block, rule, context) VALUES (?, ?, ?, ?)
              ON CONFLICT (request_id) DO UPDATE SET block = MAX(block, excluded.block)
-             RETURNING rule",
+             RETURNING rule, context",
         )
         .bind(key(request_id))
         .bind(i64::try_from(block)?)
         .bind(rule)
+        .bind(context.as_ref().map(RulingContext::as_str))
         .fetch_one(&self.pool)
         .await?;
-        decode(stored)
+        decode(rule, context)
     }
 
     /// Removes the verdicts for proposals last seen below `safe_block`, which
@@ -132,15 +151,13 @@ impl VerdictStore {
     }
 }
 
-/// Decodes a stored `rule` column back into its verdict.
-fn decode(rule: Option<String>) -> Result<CheckOutcome, Error> {
+/// Decodes the stored `rule` and `context` columns back into their verdict.
+fn decode(rule: Option<String>, context: Option<String>) -> Result<CheckOutcome, Error> {
+    let context = context.map(RulingContext::new).transpose()?;
     match rule {
-        None => Ok(CheckOutcome::Approved { context: None }),
+        None => Ok(CheckOutcome::Approved { context }),
         Some(rule) => RuleId::parse(&rule)
-            .map(|rule| CheckOutcome::Denied {
-                rule,
-                context: None,
-            })
+            .map(|rule| CheckOutcome::Denied { rule, context })
             .ok_or(Error::InvalidRule(rule)),
     }
 }
@@ -267,5 +284,91 @@ mod tests {
             store.get(OTHER_REQUEST_ID, 20).await.unwrap(),
             Some(CheckOutcome::approved())
         );
+    }
+
+    fn context(text: &str) -> Option<RulingContext> {
+        Some(RulingContext::new(text).unwrap())
+    }
+
+    #[tokio::test]
+    async fn round_trips_context() {
+        let store = store().await;
+        let approved = CheckOutcome::Approved {
+            context: context("fine\nbecause"),
+        };
+        let denied = CheckOutcome::Denied {
+            rule: RuleId::new(2, 1),
+            context: context("nope \u{1F6AB}"),
+        };
+
+        assert_eq!(
+            store
+                .record(REQUEST_ID, 10, approved.clone())
+                .await
+                .unwrap(),
+            approved
+        );
+        assert_eq!(
+            store
+                .record(OTHER_REQUEST_ID, 10, denied.clone())
+                .await
+                .unwrap(),
+            denied
+        );
+        assert_eq!(
+            store.get(REQUEST_ID, 10).await.unwrap(),
+            Some(approved.clone())
+        );
+        assert_eq!(store.get(OTHER_REQUEST_ID, 10).await.unwrap(), Some(denied));
+
+        // The stored verdict, context included, is never overwritten.
+        assert_eq!(
+            store
+                .record(REQUEST_ID, 10, CheckOutcome::approved())
+                .await
+                .unwrap(),
+            approved
+        );
+    }
+
+    #[tokio::test]
+    async fn migrates_a_store_without_the_context_column() {
+        let pool = utils::connect_sqlite("sqlite::memory:".parse().unwrap())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE engine_verdicts (
+                 request_id TEXT    NOT NULL PRIMARY KEY,
+                 block      INTEGER NOT NULL,
+                 rule       TEXT
+             )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO engine_verdicts (request_id, block, rule) VALUES (?, 10, 'R-2.1')",
+        )
+        .bind(key(REQUEST_ID))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let store = VerdictStore::new(pool.clone()).await.unwrap();
+        assert_eq!(store.get(REQUEST_ID, 10).await.unwrap(), Some(DENIED));
+
+        // Opening it again is fine, and new verdicts carry context.
+        let store = VerdictStore::new(pool).await.unwrap();
+        let approved = CheckOutcome::Approved {
+            context: context("ok"),
+        };
+        assert_eq!(
+            store
+                .record(OTHER_REQUEST_ID, 10, approved.clone())
+                .await
+                .unwrap(),
+            approved
+        );
+        assert_eq!(store.get(REQUEST_ID, 10).await.unwrap(), Some(DENIED));
     }
 }
