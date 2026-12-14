@@ -1,9 +1,29 @@
 import { type Address, formatLog, type Hex, numberToHex, type PublicClient, parseEventLogs } from "viem";
 import { sentinelOracleAbi, sentinelVoteEventSelectors } from "./abi";
 
+// A revealed `reason` split into the Charter rule it cites and free-form context.
+export type VoteReason = { rule?: string; context?: string };
+
 export type SentinelVote =
 	| { sentinel: Address; state: "committed" }
-	| { sentinel: Address; state: "approved" | "denied"; reason: string };
+	| ({ sentinel: Address; state: "approved" | "denied" } & VoteReason);
+
+const RULE_ID = /^R-[0-9]+\.[0-9]+$/;
+
+// A denial reveals `<rule>` or `<rule>\n<context>`; an approval reveals only context. Anything
+// else (e.g. a hand-written or legacy reveal) is treated as free-text context. The context is
+// untrusted third-party text and must only ever be rendered as plain text.
+export const parseVoteReason = (approved: boolean, reason: string): VoteReason => {
+	if (!approved) {
+		const newline = reason.indexOf("\n");
+		const first = newline === -1 ? reason : reason.slice(0, newline);
+		if (RULE_ID.test(first)) {
+			const context = newline === -1 ? "" : reason.slice(newline + 1);
+			return context === "" ? { rule: first } : { rule: first, context };
+		}
+	}
+	return reason === "" ? {} : { context: reason };
+};
 
 // Per-sentinel breakdown for a `SentinelOracle` request, discovered from indexed `Committed`/
 // `Revealed` logs rather than a configured roster — only sentinels who acted appear, ordered by
@@ -80,6 +100,10 @@ export const loadSentinelVotes = async ({
 			if (!revealed) {
 				return { sentinel, state: "committed" };
 			}
-			return { sentinel, state: revealed.approved ? "approved" : "denied", reason: revealed.reason };
+			return {
+				sentinel,
+				state: revealed.approved ? "approved" : "denied",
+				...parseVoteReason(revealed.approved, revealed.reason),
+			};
 		});
 };

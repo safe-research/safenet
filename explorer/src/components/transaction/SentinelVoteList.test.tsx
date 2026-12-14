@@ -24,8 +24,8 @@ describe("SentinelVoteList", () => {
 	it("lists every vote, using the emoji suffix to indicate each one's own state", () => {
 		const votes: SentinelVote[] = [
 			{ sentinel: SENTINEL_A, state: "committed" },
-			{ sentinel: SENTINEL_B, state: "approved", reason: "looks fine" },
-			{ sentinel: SENTINEL_C, state: "denied", reason: "suspicious" },
+			{ sentinel: SENTINEL_B, state: "approved", context: "looks fine" },
+			{ sentinel: SENTINEL_C, state: "denied", context: "suspicious" },
 		];
 		render(<SentinelVoteList votes={votes} />);
 
@@ -42,5 +42,24 @@ describe("SentinelVoteList", () => {
 		fireEvent.click(screen.getByText("0x0000…0033 ❌"));
 		expect(screen.getByText(SENTINEL_C)).toBeTruthy();
 		expect(screen.getByText("suspicious")).toBeTruthy();
+	});
+
+	it("shows the rule, then the context as plain text with line breaks kept", () => {
+		const context = "line one\nline two <b>bold</b> https://example.com/x";
+		render(<SentinelVoteList votes={[{ sentinel: SENTINEL_C, state: "denied", rule: "R-4.6", context }]} />);
+
+		fireEvent.click(screen.getByText("0x0000…0033 ❌"));
+		expect(screen.getByText("R-4.6")).toBeTruthy();
+		const node = screen.getByText((_, element) => element?.textContent === context && element.children.length === 0);
+		expect(node.className).toContain("whitespace-pre-wrap");
+		expect(node.closest("a")).toBeNull();
+		expect(node.querySelector("b, a")).toBeNull();
+	});
+
+	it("shows a bare rule without context", () => {
+		render(<SentinelVoteList votes={[{ sentinel: SENTINEL_C, state: "denied", rule: "R-4.6" }]} />);
+
+		fireEvent.click(screen.getByText("0x0000…0033 ❌"));
+		expect(screen.getByText("R-4.6")).toBeTruthy();
 	});
 });

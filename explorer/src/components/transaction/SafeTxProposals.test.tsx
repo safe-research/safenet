@@ -173,7 +173,7 @@ describe("SafeTxProposals", () => {
 				{
 					sentinel: "0x0000000000000000000000000000000000000022" as Address,
 					state: "approved",
-					reason: "looks fine",
+					context: "looks fine",
 				},
 			],
 		} as never);
