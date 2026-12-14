@@ -89,15 +89,24 @@ impl From<BlockLabel> for BlockNumberOrTag {
 }
 
 /// The engine's assessment of a proposed transaction.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase", tag = "verdict")]
 pub enum Verdict {
     /// All configured checks consider the transaction secure.
-    Secure,
+    Secure {
+        /// Optional free-text explanation of the ruling. Not yet set by any
+        /// check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+    },
     /// A check found that the transaction violates a Charter rule.
     Insecure {
         /// The rule violated by the transaction.
         rule: RuleId,
+        /// Optional free-text explanation of the ruling. Not yet set by any
+        /// check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     /// The engine abstains because it cannot give a trustworthy answer.
     Abstain,
@@ -141,7 +150,10 @@ impl SentinelEngine {
             tracing::trace!(checker = checker.name(), ?assessment, "checker assessment");
             match assessment {
                 Assessment::Insecure { rule } => {
-                    let verdict = Verdict::Insecure { rule };
+                    let verdict = Verdict::Insecure {
+                        rule,
+                        context: None,
+                    };
                     tracing::trace!(?verdict, "security check verdict");
                     return verdict;
                 }
@@ -152,7 +164,7 @@ impl SentinelEngine {
 
         let required = Coverage::required_for(&proposal);
         let verdict = if covered.contains(&required) {
-            Verdict::Secure
+            Verdict::Secure { context: None }
         } else {
             let missing = covered.missing(&required);
             tracing::trace!(%covered, %missing, "abstaining: incomplete coverage");
@@ -223,6 +235,7 @@ mod tests {
                 .await,
             Verdict::Insecure {
                 rule: RuleId::R4_3ValueTarget,
+                context: None,
             }
         );
     }
@@ -246,7 +259,7 @@ mod tests {
                     CheckContext::default()
                 )
                 .await,
-            Verdict::Secure
+            Verdict::Secure { context: None }
         );
     }
 
@@ -432,6 +445,34 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&BlockLabel::Number(0x1361f5)).unwrap(),
             r#""0x1361f5""#
+        );
+    }
+
+    #[test]
+    fn verdicts_without_context_serialize_unchanged() {
+        let json = |verdict| serde_json::to_string(&verdict).unwrap();
+        assert_eq!(
+            json(Verdict::Secure { context: None }),
+            r#"{"verdict":"secure"}"#
+        );
+        assert_eq!(
+            json(Verdict::Insecure {
+                rule: RuleId::R4_3ValueTarget,
+                context: None,
+            }),
+            r#"{"verdict":"insecure","rule":"R-4.3"}"#
+        );
+        assert_eq!(json(Verdict::Abstain), r#"{"verdict":"abstain"}"#);
+    }
+
+    #[test]
+    fn verdicts_with_context_serialize_it() {
+        assert_eq!(
+            serde_json::to_string(&Verdict::Secure {
+                context: Some("why".into()),
+            })
+            .unwrap(),
+            r#"{"verdict":"secure","context":"why"}"#
         );
     }
 }

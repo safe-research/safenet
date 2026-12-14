@@ -32,6 +32,15 @@ The engine's verdict describes the **transaction**. Approving and denying descri
 | `insecure` with a rule citation | Cast a denying vote carrying that citation. |
 | `abstain` | Do not vote. |
 
+`secure` and `insecure` responses may carry an optional free-text `context` (for example a rationale or precedent references). The sentinel reveals it onchain as part of the vote's `reason`:
+
+| Verdict | Reveal `reason` without `context` | Reveal `reason` with `context` |
+| --- | --- | --- |
+| `secure` | `""` | `"<context>"` |
+| `insecure` | `"R-4.6"` | `"R-4.6\n<context>"` |
+
+The first line of a denial's `reason` is always the rule ID. `context` must be a non-empty string of at most 1024 UTF-8 bytes; a sentinel treats a longer one as an invalid response and casts no vote, and treats an empty one as absent. The reference engine does not set `context` yet.
+
 An `abstain` response is successful and deliberate. It must not be interpreted as either a secure or insecure transaction.
 
 ## API Contract
