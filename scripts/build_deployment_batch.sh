@@ -7,14 +7,14 @@
 #
 # This coordinates the existing contracts/script/*.s.sol front doors 1:1 with the runbook steps —
 # it does not reimplement any of their deployment logic:
-#   1. DeployConsensusScript    (coordinator and consensus via the FACTORY-selected CREATE2
-#                               factory, same as steps 2, 3 and 5)
+#   1. DeployConsensusScript    (coordinator and consensus via the EIP-7997 deterministic
+#                               deployment factory, same as steps 2, 3 and 5)
 #   2. DeployERC20Script        (fee token, skipped if SENTINEL_FEE_TOKEN is already set), plus a
 #                               mint(...) to each SENTINEL_ADDRESSES entry when a fresh token is
 #                               deployed, so sentinels can actually afford to post bonds
 #   3. DeploySentinelOracleScript
 #   4. addSentinel(...) for each address in SENTINEL_ADDRESSES
-#   5. DeploySafenet7702ExecutorScript (via the FACTORY-selected factory)
+#   5. DeploySafenet7702ExecutorScript (via the same factory)
 #
 # Each forge script dry-run still needs a live --rpc-url (read-only) to see the target chain's
 # deployed CREATE2 factory and to predict each contract's deterministic address; it never signs or
@@ -30,7 +30,7 @@
 #   scripts/build_deployment_batch.sh [env-file] [output.json]
 #
 # env-file defaults to contracts/.env.testnet. On top of the runbook's own .env.testnet variables
-# (FACTORY, PARTICIPANTS, GENESIS_SALT, SENTINEL_ARBITRATOR, etc. — see
+# (PARTICIPANTS, GENESIS_SALT, SENTINEL_ARBITRATOR, etc. — see
 # contracts/.env.testnet.sample; .env.testnet itself is gitignored since it ends up holding a
 # private key), this also reads:
 #   SAFE_ADDRESS          Required. The Safe that will execute the batch; used as the forge

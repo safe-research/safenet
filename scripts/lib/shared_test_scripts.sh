@@ -110,11 +110,7 @@ deploy_validator_contracts() {
     local rpc_url=$1 sender=$2 participants_csv=$3 chain_id=$4
 
     echo "==> Deploying contracts..."
-    # FACTORY=2 selects the CANONICAL CREATE2 factory for both Consensus and AlwaysApproveOracle
-    # (matching DeployERC20Script/DeploySentinelOracleScript elsewhere): the SAFE_SINGLETON_FACTORY
-    # that DeployConsensusScript/DeployAlwaysApproveOracleScript otherwise default to isn't
-    # deployed on a bare Anvil node.
-    env PARTICIPANTS="$participants_csv" FACTORY=2 \
+    env PARTICIPANTS="$participants_csv" \
         forge script --root "$REPO_ROOT/contracts" DeployConsensusScript \
         --rpc-url "$rpc_url" \
         --unlocked \
@@ -125,8 +121,7 @@ deploy_validator_contracts() {
     COORDINATOR_ADDR=$(jq -er '.returns.coordinator.value' "$deploy_json")
     CONSENSUS_ADDR=$(jq -er '.returns.consensus.value' "$deploy_json")
 
-    env FACTORY=2 \
-        forge script --root "$REPO_ROOT/contracts" DeployAlwaysApproveOracleScript \
+    forge script --root "$REPO_ROOT/contracts" DeployAlwaysApproveOracleScript \
         --rpc-url "$rpc_url" \
         --unlocked \
         --sender "$sender" \
@@ -146,8 +141,7 @@ deploy_safenet_7702_executor() {
     local rpc_url=$1 sender=$2 chain_id=$3
 
     echo "==> Deploying the 7702 executor..."
-    env FACTORY=2 \
-        forge script --root "$REPO_ROOT/contracts" DeploySafenet7702ExecutorScript \
+    forge script --root "$REPO_ROOT/contracts" DeploySafenet7702ExecutorScript \
         --rpc-url "$rpc_url" \
         --unlocked \
         --sender "$sender" \

@@ -9,15 +9,16 @@ library DeterministicDeployment {
     type Factory is address;
 
     /**
-     * @notice The SAFE singleton factory address used for deterministic deployments.
-     */
-    Factory constant SAFE_SINGLETON_FACTORY = Factory.wrap(0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7);
-
-    /**
-     * @notice The canonical CREATE2 factory address used by Foundry by default. Anvil will always deploy this factory
-     *         when spinning up a test node.
+     * @notice The EIP-7997 deterministic deployment factory address. This is also the canonical CREATE2 factory used by
+     *         Foundry by default, and Anvil will always deploy this factory when spinning up a test node.
      */
     Factory constant CANONICAL = Factory.wrap(0x4e59b44847b379578588920cA78FbF26c0B4956C);
+
+    /**
+     * @notice The `keccak256` hash of the runtime code that EIP-7997 requires at the {CANONICAL} factory address:
+     *         0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3
+     */
+    bytes32 constant CANONICAL_CODEHASH = 0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989;
 
     /**
      * @notice The CREATE2 factory did not create an account at the expected address.

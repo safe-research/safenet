@@ -117,7 +117,6 @@ echo "Test consensus deployed at $CONSENSUS"
 
 echo "Deploying sentinel oracle..."
 env \
-	FACTORY=2 \
 	SENTINEL_ARBITRATOR="$DEPLOYER" \
 	SENTINEL_GOVERNANCE="$DEPLOYER" \
 	SENTINEL_PROTOCOL_FUNDS_RECEIVER="$DEPLOYER" \
@@ -159,8 +158,7 @@ for addr in "$SENTINEL_A_ADDR" "$SENTINEL_B_ADDR" "$SPONSOR_ADDR"; do
 done
 
 echo "Deploying transaction token..."
-env FACTORY=2 \
-	forge script --root "$ROOT/contracts" DeployERC20Script --rpc-url "$RPC_URL" --private-key "$SPONSOR_PK" --broadcast
+forge script --root "$ROOT/contracts" DeployERC20Script --rpc-url "$RPC_URL" --private-key "$SPONSOR_PK" --broadcast
 TX_TOKEN=$(jq -r '.returns.erc20.value' "$ROOT/contracts/build/broadcast/DeployERC20.s.sol/$CHAIN_ID/run-latest.json")
 echo "Transaction token deployed at $TX_TOKEN"
 

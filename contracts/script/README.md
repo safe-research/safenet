@@ -12,12 +12,9 @@ Also, please use the `.env.sample` file to create a `.env` file and fill the req
 
 Note: If you face an error like `vm.envUint: environment variable "ABC" not found`, make sure to set the required environment variables in the `.env` file.
 
-For deployment commands, the choice of `FACTORY` needs to be specified in the `.env` file. It can have two values:
+Deployment commands deploy the contracts with `CREATE2` through the [EIP-7997](https://eips.ethereum.org/EIPS/eip-7997) deterministic deployment factory at `0x4e59b44847b379578588920cA78FbF26c0B4956C` (also Foundry's default CREATE2 deployer, which Anvil deploys when spinning up a node), so that they have the same addresses on all networks. The scripts revert on chains where the code at that address isn't the runtime code required by EIP-7997. They never deploy the factory itself: its keyless deployment transaction (see <https://github.com/Arachnid/deterministic-deployment-proxy>) is signed with secp256k1, so anyone able to forge secp256k1 signatures could deploy a different contract at the factory address first. Only deploy to networks where the factory is a predeploy or is already deployed.
 
-- `1`: Safe Singleton Factory (Default, recommended for mainnet or public testnets)
-- `2`: Canonical Deterministic Deployment Factory
-
-Note: If you set the `FACTORY` as `1`, make sure that the Safe Singleton Factory is deployed on the chain you are using. You can find the list of deployed factory addresses on different chains [here](https://github.com/safe-fndn/safe-singleton-factory).
+Note: Earlier deployments used the [Safe Singleton Factory](https://github.com/safe-fndn/safe-singleton-factory), which is no longer supported (it is deployed to each new network with a secp256k1-signed transaction), so their addresses differ from the ones the scripts now produce.
 
 ## Staking
 
@@ -81,13 +78,12 @@ Here we are using `https://eth.drpc.org` as the RPC URL for mainnet, you can rep
 
 This deploys the staking contract.
 
-Note: Make sure you have filled the `.env` file with the correct values. Staking contract deployment requires these five values (if not provided explicitly, default will be taken):
+Note: Make sure you have filled the `.env` file with the correct values. Staking contract deployment requires these four values (if not provided explicitly, default will be taken):
 
 - `STAKING_INITIAL_OWNER`
 - `SAFE_TOKEN`
 - `STAKING_INITIAL_WITHDRAWAL_DELAY`
 - `STAKING_CONFIG_TIME_DELAY`
-- `FACTORY`
 
 Tip: For easier Testing, both delays can be kept to a minimum. Always remember to keep the withdraw delay <= config delay.
 
