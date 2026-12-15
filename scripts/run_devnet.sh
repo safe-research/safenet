@@ -325,15 +325,13 @@ participants_cs=$(IFS=, ; echo "${participants[*]}")
 # default contract addresses based on other inputs and using deterministic
 # deployments. For now, simulate the deployments with our `contracts` image
 # and parse out the resulting addresses (see `simulate_forge_script`).
-# `DeployConsensusScript`, `DeployERC20Script`, and `DeploySentinelOracleScript`
-# all select the `CANONICAL` CREATE2 factory (`FACTORY=2`, matching
-# `run_sentinel_integration_test.sh`): the `SAFE_SINGLETON_FACTORY` that
-# `getFactory()` otherwise defaults to isn't deployed on a bare Anvil node.
-deployment="$(simulate_forge_script DeployConsensusScript -e FACTORY=2)"
+# All deployments go through the EIP-7997 deterministic deployment factory
+# (see `getFactory()`), which both Forge's in-memory simulation and a bare
+# Anvil node provide.
+deployment="$(simulate_forge_script DeployConsensusScript)"
 consensus="$(parse_address "$deployment" Consensus)"
-fee_token="$(parse_address "$(simulate_forge_script DeployERC20Script -e FACTORY=2)" 'ERC20 deployed at')"
+fee_token="$(parse_address "$(simulate_forge_script DeployERC20Script)" 'ERC20 deployed at')"
 sentinel_oracle="$(parse_address "$(simulate_forge_script DeploySentinelOracleScript \
-    -e FACTORY=2 \
     -e SENTINEL_ARBITRATOR="$OPERATOR" \
     -e SENTINEL_GOVERNANCE="$OPERATOR" \
     -e SENTINEL_PROTOCOL_FUNDS_RECEIVER="$OPERATOR" \
@@ -430,25 +428,22 @@ done
 # from our generated spec.
 safenet_spec | podman kube play -
 
-# Deploy the Safenet contracts. FACTORY=2 matches the simulate step above for
+# Deploy the Safenet contracts. These use the same CREATE2 factory as the simulate step above for
 # DeployConsensusScript, so the consensus address actually deployed here matches `$consensus` (and
 # everything derived from it, e.g. the SentinelOracle deploy below and the TOML configs already
-# written above); DeployAlwaysApproveOracleScript needs it too, since its default
-# (SAFE_SINGLETON_FACTORY) isn't deployed on a bare Anvil node either, even though nothing here
-# depends on its predicted address matching anything precomputed. Both scripts' output stays
-# visible on the terminal (unlike the deploys below), since it's how "Manually recovering contract
-# addresses" in docs/devnet.md expects to find these addresses.
-forge_script DeployConsensusScript -e FACTORY=2
-forge_script DeployAlwaysApproveOracleScript -e FACTORY=2
+# written above). Both scripts' output stays visible on the terminal (unlike the deploys below),
+# since it's how "Manually recovering contract addresses" in docs/devnet.md expects to find these
+# addresses.
+forge_script DeployConsensusScript
+forge_script DeployAlwaysApproveOracleScript
 
 # Deploy the sentinel fee token and a SentinelOracle whose arbitrator,
 # governance, and protocol funds receiver are all $OPERATOR, then register
 # and fund each SENTINELS entry against it. These reuse the exact same
 # arguments as `simulate_forge_script` above, so the addresses actually
 # deployed here match `$fee_token`/`$sentinel_oracle`.
-forge_script DeployERC20Script -e FACTORY=2 >/dev/null
+forge_script DeployERC20Script >/dev/null
 forge_script DeploySentinelOracleScript \
-    -e FACTORY=2 \
     -e SENTINEL_ARBITRATOR="$OPERATOR" \
     -e SENTINEL_GOVERNANCE="$OPERATOR" \
     -e SENTINEL_PROTOCOL_FUNDS_RECEIVER="$OPERATOR" \
@@ -481,5 +476,5 @@ fi
 
 # Kick off genesis, if requested.
 if [ $genesis == yes ]; then
-    forge_script GenesisScript -e FACTORY=2
+    forge_script GenesisScript
 fi
