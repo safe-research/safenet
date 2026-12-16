@@ -9,9 +9,6 @@ use tracing::{Instrument as _, Span, field};
 use url::Url;
 
 /// The result of checking a proposed transaction.
-// TODO: `context` is not read until the verdict store persists it (phase 3 of
-// the sentinel ruling context epic), which removes this allow.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckOutcome {
     /// The transaction should receive an approving vote.
@@ -54,9 +51,6 @@ pub const MAX_RULING_CONTEXT_BYTES: usize = 1024;
 /// the cited rule.
 ///
 /// Guaranteed to be non-empty and at most [`MAX_RULING_CONTEXT_BYTES`] bytes.
-// TODO: unused until the engine response carries context (phase 3 of the
-// sentinel ruling context epic), which removes this allow.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RulingContext(String);
 
@@ -69,7 +63,6 @@ pub enum InvalidRulingContext {
     TooLong,
 }
 
-#[allow(dead_code)]
 impl RulingContext {
     /// Validates `context`, rejecting empty and oversized values. A thin
     /// generic wrapper around the [`TryFrom<String>`] implementation, so the
@@ -165,9 +158,28 @@ struct Request<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase", tag = "verdict")]
 enum Response {
-    Secure,
-    Insecure { rule: RuleId },
+    Secure {
+        #[serde(default, deserialize_with = "optional_context")]
+        context: Option<RulingContext>,
+    },
+    Insecure {
+        rule: RuleId,
+        #[serde(default, deserialize_with = "optional_context")]
+        context: Option<RulingContext>,
+    },
     Abstain,
+}
+
+/// Reads an optional context, treating an empty string as absent. A context
+/// over [`MAX_RULING_CONTEXT_BYTES`] fails the whole response.
+fn optional_context<'de, D>(deserializer: D) -> Result<Option<RulingContext>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .filter(|context| !context.is_empty())
+        .map(|context| RulingContext::new(context).map_err(de::Error::custom))
+        .transpose()
 }
 
 /// Posts a proposed transaction to an operator-configured sentinel engine and
@@ -266,15 +278,12 @@ impl SecurityCheck {
                 async { request.send().await?.error_for_status()?.json().await }.await;
 
             let (outcome, verdict) = match result {
-                Ok(Response::Secure) => (
-                    CheckOutcome::Approved { context: None },
+                Ok(Response::Secure { context }) => (
+                    CheckOutcome::Approved { context },
                     EngineCheckVerdict::Secure,
                 ),
-                Ok(Response::Insecure { rule }) => (
-                    CheckOutcome::Denied {
-                        rule,
-                        context: None,
-                    },
+                Ok(Response::Insecure { rule, context }) => (
+                    CheckOutcome::Denied { rule, context },
                     EngineCheckVerdict::Insecure,
                 ),
                 Ok(Response::Abstain) => (CheckOutcome::Unknown, EngineCheckVerdict::Abstain),
@@ -340,9 +349,10 @@ mod tests {
     /// Returns a channel for receiving the request body.
     async fn respond_once_ex(
         status: &'static str,
-        body: &'static str,
+        body: impl Into<String>,
         delay: Duration,
     ) -> (Url, oneshot::Receiver<String>) {
+        let body = body.into();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (sender, receiver) = oneshot::channel();
@@ -364,7 +374,7 @@ mod tests {
 
     /// Serves `body` (with `status`, e.g. `"200 OK"`) to the single request
     /// a test sends, on a one-shot localhost listener.
-    async fn respond_once(status: &'static str, body: &'static str) -> Url {
+    async fn respond_once(status: &'static str, body: impl Into<String>) -> Url {
         let (url, _) = respond_once_ex(status, body, Duration::ZERO).await;
         url
     }
@@ -476,6 +486,66 @@ mod tests {
                 .await,
             CheckOutcome::Unknown
         );
+    }
+
+    async fn check(body: impl Into<String>) -> CheckOutcome {
+        let url = respond_once("200 OK", body).await;
+        EngineClient::new(url)
+            .unwrap()
+            .security_check(BlockNumberOrTag::Number(1), &SafeTransaction::default())
+            .execute()
+            .await
+    }
+
+    fn context(text: &str) -> Option<RulingContext> {
+        Some(RulingContext::new(text).unwrap())
+    }
+
+    #[tokio::test]
+    async fn carries_context_on_approvals_and_denials() {
+        assert_eq!(
+            check(r#"{"verdict":"secure","context":"looks fine\nreally"}"#).await,
+            CheckOutcome::Approved {
+                context: context("looks fine\nreally")
+            }
+        );
+        assert_eq!(
+            check(r#"{"verdict":"insecure","rule":"R-4.6","context":"why"}"#).await,
+            CheckOutcome::Denied {
+                rule: RuleId::new(4, 6),
+                context: context("why")
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn treats_empty_context_as_absent() {
+        assert_eq!(
+            check(r#"{"verdict":"secure","context":""}"#).await,
+            CheckOutcome::approved()
+        );
+        assert_eq!(
+            check(r#"{"verdict":"insecure","rule":"R-4.6","context":""}"#).await,
+            CheckOutcome::denied(RuleId::new(4, 6))
+        );
+    }
+
+    #[tokio::test]
+    async fn bounds_context_size() {
+        let max = "a".repeat(MAX_RULING_CONTEXT_BYTES);
+        assert_eq!(
+            check(format!(r#"{{"verdict":"secure","context":"{max}"}}"#)).await,
+            CheckOutcome::Approved {
+                context: context(&max)
+            }
+        );
+        let over = "a".repeat(MAX_RULING_CONTEXT_BYTES + 1);
+        for body in [
+            format!(r#"{{"verdict":"secure","context":"{over}"}}"#),
+            format!(r#"{{"verdict":"insecure","rule":"R-4.6","context":"{over}"}}"#),
+        ] {
+            assert_eq!(check(body).await, CheckOutcome::Unknown);
+        }
     }
 
     #[test]
