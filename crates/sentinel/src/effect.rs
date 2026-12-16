@@ -289,7 +289,7 @@ mod tests {
     async fn resumes_with_the_engine_outcome() {
         let handler = handler(&[r#"{"verdict":"secure"}"#]).await;
 
-        assert_eq!(check(&handler).await, CheckOutcome::Approved);
+        assert_eq!(check(&handler).await, CheckOutcome::approved());
     }
 
     #[tokio::test]
@@ -299,7 +299,7 @@ mod tests {
             r#"{"verdict":"insecure","rule":"R-3.4"}"#,
         ])
         .await;
-        let denied = CheckOutcome::Denied(RuleId::new(2, 1));
+        let denied = CheckOutcome::denied(RuleId::new(2, 1));
 
         assert_eq!(check(&handler).await, denied);
         // The engine now answers differently...
@@ -313,13 +313,13 @@ mod tests {
         let handler = handler(&[r#"{"verdict":"abstain"}"#, r#"{"verdict":"secure"}"#]).await;
 
         assert_eq!(check(&handler).await, CheckOutcome::Unknown);
-        assert_eq!(check(&handler).await, CheckOutcome::Approved);
+        assert_eq!(check(&handler).await, CheckOutcome::approved());
     }
 
     #[tokio::test]
     async fn recovers_the_recorded_verdict_without_asking_the_engine() {
         let handler = handler(&[r#"{"verdict":"insecure","rule":"R-2.1"}"#]).await;
-        let denied = CheckOutcome::Denied(RuleId::new(2, 1));
+        let denied = CheckOutcome::denied(RuleId::new(2, 1));
 
         assert_eq!(check(&handler).await, denied);
         // The engine is gone, but the recorded verdict is recovered.
@@ -332,6 +332,6 @@ mod tests {
 
         assert_eq!(recover(&handler).await, CheckOutcome::Unknown);
         // The engine's answer was never consumed by the recovery.
-        assert_eq!(check(&handler).await, CheckOutcome::Approved);
+        assert_eq!(check(&handler).await, CheckOutcome::approved());
     }
 }

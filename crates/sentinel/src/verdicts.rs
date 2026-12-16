@@ -102,9 +102,9 @@ impl VerdictStore {
         block: u64,
         outcome: CheckOutcome,
     ) -> Result<CheckOutcome, Error> {
-        let rule = match outcome {
-            CheckOutcome::Approved => None,
-            CheckOutcome::Denied(rule) => Some(rule.to_string()),
+        let rule = match &outcome {
+            CheckOutcome::Approved { .. } => None,
+            CheckOutcome::Denied { rule, .. } => Some(rule.to_string()),
             CheckOutcome::Unknown => return Ok(outcome),
         };
         let stored = sqlx::query_scalar::<_, Option<String>>(
@@ -135,9 +135,12 @@ impl VerdictStore {
 /// Decodes a stored `rule` column back into its verdict.
 fn decode(rule: Option<String>) -> Result<CheckOutcome, Error> {
     match rule {
-        None => Ok(CheckOutcome::Approved),
+        None => Ok(CheckOutcome::Approved { context: None }),
         Some(rule) => RuleId::parse(&rule)
-            .map(CheckOutcome::Denied)
+            .map(|rule| CheckOutcome::Denied {
+                rule,
+                context: None,
+            })
             .ok_or(Error::InvalidRule(rule)),
     }
 }
@@ -153,7 +156,7 @@ mod tests {
 
     const REQUEST_ID: B256 = B256::repeat_byte(0x11);
     const OTHER_REQUEST_ID: B256 = B256::repeat_byte(0x22);
-    const DENIED: CheckOutcome = CheckOutcome::Denied(RuleId::new(2, 1));
+    const DENIED: CheckOutcome = CheckOutcome::denied(RuleId::new(2, 1));
 
     async fn store() -> VerdictStore {
         let pool = utils::connect_sqlite("sqlite::memory:".parse().unwrap())
@@ -170,16 +173,16 @@ mod tests {
         assert_eq!(store.record(REQUEST_ID, 10, DENIED).await.unwrap(), DENIED);
         assert_eq!(
             store
-                .record(OTHER_REQUEST_ID, 10, CheckOutcome::Approved)
+                .record(OTHER_REQUEST_ID, 10, CheckOutcome::approved())
                 .await
                 .unwrap(),
-            CheckOutcome::Approved
+            CheckOutcome::approved()
         );
 
         assert_eq!(store.get(REQUEST_ID, 10).await.unwrap(), Some(DENIED));
         assert_eq!(
             store.get(OTHER_REQUEST_ID, 10).await.unwrap(),
-            Some(CheckOutcome::Approved)
+            Some(CheckOutcome::approved())
         );
     }
 
@@ -190,14 +193,14 @@ mod tests {
 
         assert_eq!(
             store
-                .record(REQUEST_ID, 10, CheckOutcome::Approved)
+                .record(REQUEST_ID, 10, CheckOutcome::approved())
                 .await
                 .unwrap(),
             DENIED
         );
         assert_eq!(
             store
-                .record(REQUEST_ID, 10, CheckOutcome::Denied(RuleId::new(3, 4)))
+                .record(REQUEST_ID, 10, CheckOutcome::denied(RuleId::new(3, 4)))
                 .await
                 .unwrap(),
             DENIED
@@ -227,7 +230,7 @@ mod tests {
         let store = store().await;
         store.record(REQUEST_ID, 10, DENIED).await.unwrap();
         store
-            .record(OTHER_REQUEST_ID, 11, CheckOutcome::Approved)
+            .record(OTHER_REQUEST_ID, 11, CheckOutcome::approved())
             .await
             .unwrap();
 
@@ -235,7 +238,7 @@ mod tests {
         assert_eq!(store.get(REQUEST_ID, 10).await.unwrap(), None);
         assert_eq!(
             store.get(OTHER_REQUEST_ID, 11).await.unwrap(),
-            Some(CheckOutcome::Approved)
+            Some(CheckOutcome::approved())
         );
     }
 
@@ -244,7 +247,7 @@ mod tests {
         let store = store().await;
         store.record(REQUEST_ID, 10, DENIED).await.unwrap();
         store
-            .record(OTHER_REQUEST_ID, 10, CheckOutcome::Approved)
+            .record(OTHER_REQUEST_ID, 10, CheckOutcome::approved())
             .await
             .unwrap();
 
@@ -252,7 +255,7 @@ mod tests {
         // after a reorg), one through a read and one through a record.
         store.get(REQUEST_ID, 20).await.unwrap();
         store
-            .record(OTHER_REQUEST_ID, 20, CheckOutcome::Approved)
+            .record(OTHER_REQUEST_ID, 20, CheckOutcome::approved())
             .await
             .unwrap();
         // Seeing either in an earlier block again never shortens retention.
@@ -262,7 +265,7 @@ mod tests {
         assert_eq!(store.get(REQUEST_ID, 20).await.unwrap(), Some(DENIED));
         assert_eq!(
             store.get(OTHER_REQUEST_ID, 20).await.unwrap(),
-            Some(CheckOutcome::Approved)
+            Some(CheckOutcome::approved())
         );
     }
 }
