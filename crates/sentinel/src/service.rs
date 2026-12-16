@@ -6,7 +6,7 @@ use crate::{
         oracle::{ERC20, RequestState as OracleRequestState, SentinelOracle},
     },
     effect,
-    engine::{CheckOutcome, EngineClient},
+    engine::{CheckOutcome, EngineClient, RuleId, RulingContext},
     hashing::{RevealSalt as _, commit_hash, oracle_tx_proposal_hash},
     metrics::ResolvedOutcome,
     state::{Request, SentinelRequestState as RequestState, State},
@@ -101,6 +101,18 @@ impl SentinelService {
             engine_timeout,
             verdicts,
         }
+    }
+}
+
+/// Encodes the `reason` a sentinel commits to and reveals onchain: the cited
+/// rule ID (denials only) and the engine's optional context, separated by a
+/// newline when both are present. See `docs/sentinel-engine.md`.
+fn reveal_reason(rule: Option<RuleId>, context: Option<&RulingContext>) -> String {
+    match (rule, context) {
+        (None, None) => String::new(),
+        (None, Some(context)) => context.as_str().to_owned(),
+        (Some(rule), None) => rule.to_string(),
+        (Some(rule), Some(context)) => format!("{rule}\n{}", context.as_str()),
     }
 }
 
@@ -204,8 +216,10 @@ impl SentinelTransition {
         };
 
         let (approve, reason) = match outcome {
-            CheckOutcome::Approved { .. } => (true, String::new()),
-            CheckOutcome::Denied { rule, .. } => (false, rule.to_string()),
+            CheckOutcome::Approved { context } => (true, reveal_reason(None, context.as_ref())),
+            CheckOutcome::Denied { rule, context } => {
+                (false, reveal_reason(Some(rule), context.as_ref()))
+            }
             // Our bond is locked, but without the verdict we can't reveal.
             // Keep the request so `handle_block_advance` finalizes it once the
             // reveal deadline passes, like a missed reveal, and the unslashed
@@ -2811,6 +2825,87 @@ mod tests {
             ],
         );
         assert_claiming_until_own_claim(&svc, state, id, 22);
+    }
+
+    /// Engine-supplied context is part of the committed and revealed reason:
+    /// bare for an approval, after the rule ID and a newline for a denial.
+    #[test]
+    fn engine_context_is_committed_and_revealed_in_the_reason() {
+        let context = || RulingContext::new("Seen in precedent #12 🚫").unwrap();
+        let rule = RuleId::new(4, 6);
+        let cases = [
+            (
+                true,
+                CheckOutcome::Approved {
+                    context: Some(context()),
+                },
+                "Seen in precedent #12 🚫".to_string(),
+            ),
+            (
+                false,
+                CheckOutcome::Denied {
+                    rule,
+                    context: Some(context()),
+                },
+                "R-4.6\nSeen in precedent #12 🚫".to_string(),
+            ),
+        ];
+        for (approve, outcome, expected) in cases {
+            let svc = transition();
+            let safe_tx_hash = B256::repeat_byte(0x0a);
+            let id = request_id(safe_tx_hash, 7, ORACLE);
+            let (state, _) = svc.apply_transition(
+                State::default(),
+                Message::Event(log(1, proposed_event(ORACLE, safe_tx_hash, TO))),
+            );
+            let (state, _) = resolve_engine_check(&svc, state, id, outcome);
+            let (state, commands) = svc.apply_transition(
+                state,
+                Message::Event(log(
+                    5,
+                    new_request_event(
+                        id,
+                        U256::from(1_000u64),
+                        U256::from(500u64),
+                        U256::from(500u64),
+                        20,
+                        40,
+                    ),
+                )),
+            );
+            let salt = self_signer().reveal_salt(id);
+            let hash = commit_hash(self_address(), id, approve, salt, &expected);
+            assert!(
+                commands.contains(
+                    &SentinelAction {
+                        kind: SentinelActionKind::Commit { id, hash },
+                        expires_at: Some(20),
+                    }
+                    .into()
+                )
+            );
+
+            // Past the commit deadline, the reveal carries the same reason.
+            let (state, _) = svc.apply_transition(
+                state,
+                Message::Event(log(6, committed_event(id, self_address(), 500u64))),
+            );
+            let (_, commands) = svc.apply_transition(state, Message::NewBlock(21));
+            assert!(
+                commands.contains(
+                    &SentinelAction {
+                        kind: SentinelActionKind::Reveal {
+                            id,
+                            approve,
+                            salt,
+                            reason: expected,
+                        },
+                        expires_at: Some(40),
+                    }
+                    .into()
+                )
+            );
+        }
     }
 
     /// A resume without a matching outstanding engine check can arrive after

@@ -172,7 +172,7 @@ mod tests {
     /// `contracts/test/SentinelOracle.t.sol` — keep both in sync if either implementation or
     /// expected hash changes.
     /// Inputs: sentinel=0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045, requestId=1, approve=true,
-    /// salt=keccak256("test-salt"), reason="destination is not blocklisted".
+    /// salt=keccak256("test-salt"), reason="R-4.6\nTarget is blocklisted — see precedent #12 🚫" (newline, multi-byte UTF-8).
     #[test]
     fn commit_hash_parity() {
         let sentinel = address!("d8dA6BF26964aF9D7eEd9e03E53415D37aA96045");
@@ -185,9 +185,9 @@ mod tests {
                 request_id,
                 true,
                 salt,
-                "destination is not blocklisted"
+                "R-4.6\nTarget is blocklisted — see precedent #12 🚫"
             ),
-            b256!("109cc7dede05c71271a7347e049111921bc1f9f5b8f43d724c24ffbf4b1bdb6c"),
+            b256!("19b9989779bacfbfa35f60fae13aeac95cb59f1c32db5baf3e6d12445d50f581"),
         );
     }
 
