@@ -1,7 +1,7 @@
 openapi: 3.2.0
 info:
   title: Safenet Sentinel Engine API
-  version: 0.2.0
+  version: 0.3.0
   summary: Safenet transaction verification API that backs sentinel services.
   description: >-
     A sentinel watching the Consensus contract POSTs each proposed Safe
@@ -151,7 +151,10 @@ components:
       required: [verdict]
       properties:
         verdict: { const: secure }
-      examples: [{ verdict: secure }]
+        context: { $ref: "#/components/schemas/RulingContext" }
+      examples:
+        - { verdict: secure }
+        - { verdict: secure, context: "Target is a known Safe singleton." }
     Insecure:
       description: >-
         A check found the transaction to be in violation of the cited Charter
@@ -161,7 +164,14 @@ components:
       properties:
         verdict: { const: insecure }
         rule: { $ref: "#/components/schemas/RuleId" }
-      examples: [{ verdict: insecure, rule: "R-4.1" }]
+        context: { $ref: "#/components/schemas/RulingContext" }
+      examples:
+        - { verdict: insecure, rule: "R-4.1" }
+        - verdict: insecure
+          rule: "R-4.6"
+          context: >-
+            Target is in the shared blocklist since 2026-11-02, see precedent
+            #12.
     Abstain:
       description: >-
         The engine abstains because it cannot reliably determine whether or not
@@ -179,6 +189,16 @@ components:
         with it.
       pattern: "^R-[0-9]+\\.[0-9]+$"
       examples: ["R-4.1", "R-42.1337"]
+    RulingContext:
+      type: string
+      description: >-
+        Optional free-text explanation of the ruling (e.g. rationale or
+        precedent references), revealed onchain alongside the vote. The
+        limit is measured in UTF-8 bytes, not characters. A sentinel treats a
+        longer value as an invalid response and does not vote.
+      minLength: 1
+      maxLength: 1024
+      examples: ["Target is in the shared blocklist, see precedent #12."]
     Digest:
       type: string
       description: Lower-case `0x`-prefixed 32-byte digest.
