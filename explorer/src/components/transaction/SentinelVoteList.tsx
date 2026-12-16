@@ -20,11 +20,7 @@ export function SentinelVoteList({ votes }: { votes: SentinelVote[] }) {
 
 	const sentinels = votes.map((vote) => vote.sentinel);
 	const suffixBySentinel = new Map(votes.map((vote) => [vote.sentinel, STATE_SUFFIXES[vote.state]]));
-	const reasonBySentinel = new Map(
-		votes
-			.filter((vote): vote is SentinelVote & { reason: string } => vote.state !== "committed")
-			.map((vote) => [vote.sentinel, vote.reason]),
-	);
+	const voteBySentinel = new Map(votes.map((vote) => [vote.sentinel, vote]));
 
 	return (
 		<div className="md:flex md:justify-between">
@@ -34,8 +30,15 @@ export function SentinelVoteList({ votes }: { votes: SentinelVote[] }) {
 					accounts={sentinels}
 					label={(address: Address) => mapAddressLabel(sentinelInfo.data, suffixBySentinel.get(address) ?? "", address)}
 					popoverContent={(address: Address) => {
-						const reason = reasonBySentinel.get(address);
-						return reason ? <span className="text-muted">{reason}</span> : null;
+						const vote = voteBySentinel.get(address);
+						if (!vote || vote.state === "committed" || (!vote.rule && !vote.context)) return null;
+						// Context is untrusted third-party text: a plain text child only, never HTML or links.
+						return (
+							<div className="text-muted">
+								{vote.rule && <p>{vote.rule}</p>}
+								{vote.context && <p className="whitespace-pre-wrap">{vote.context}</p>}
+							</div>
+						);
 					}}
 				/>
 			</div>

@@ -9,7 +9,7 @@ import {
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import { sentinelOracleAbi } from "./abi";
-import { loadSentinelVotes } from "./votes";
+import { loadSentinelVotes, parseVoteReason } from "./votes";
 
 const ORACLE: Address = "0x1234567890123456789012345678901234567890";
 const REQUEST_ID: Hex = "0x8140f61f913a7d3602ddc7d468be9b047c6dec24481ed4ca71f608f13ad46d46";
@@ -138,7 +138,7 @@ describe("loadSentinelVotes", () => {
 			[numberToHex(140n), numberToHex(150n)],
 		]);
 		expect(result).toEqual([
-			{ sentinel: SENTINEL_A, state: "approved", reason: "ok" },
+			{ sentinel: SENTINEL_A, state: "approved", context: "ok" },
 			{ sentinel: SENTINEL_B, state: "committed" },
 		]);
 	});
@@ -159,7 +159,7 @@ describe("loadSentinelVotes", () => {
 		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "committed" }]);
 	});
 
-	it("maps a revealed approval with its reason", async () => {
+	it("maps a revealed approval with its context", async () => {
 		const provider = makeProvider([
 			makeCommittedLog(SENTINEL_A, 1n),
 			makeRevealedLog(SENTINEL_A, true, "looks good", 2n),
@@ -167,10 +167,10 @@ describe("loadSentinelVotes", () => {
 
 		const result = await loadSentinelVotes({ provider, ...commonParams });
 
-		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "approved", reason: "looks good" }]);
+		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "approved", context: "looks good" }]);
 	});
 
-	it("maps a revealed denial with its reason", async () => {
+	it("maps a revealed denial with its context", async () => {
 		const provider = makeProvider([
 			makeCommittedLog(SENTINEL_A, 1n),
 			makeRevealedLog(SENTINEL_A, false, "suspicious payload", 2n),
@@ -178,7 +178,7 @@ describe("loadSentinelVotes", () => {
 
 		const result = await loadSentinelVotes({ provider, ...commonParams });
 
-		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "denied", reason: "suspicious payload" }]);
+		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "denied", context: "suspicious payload" }]);
 	});
 
 	it("orders votes by commit position, first vote first", async () => {
@@ -192,8 +192,36 @@ describe("loadSentinelVotes", () => {
 		const result = await loadSentinelVotes({ provider, ...commonParams });
 
 		expect(result).toEqual([
-			{ sentinel: SENTINEL_A, state: "approved", reason: "ok" },
-			{ sentinel: SENTINEL_B, state: "denied", reason: "no" },
+			{ sentinel: SENTINEL_A, state: "approved", context: "ok" },
+			{ sentinel: SENTINEL_B, state: "denied", context: "no" },
 		]);
+	});
+
+	it("exposes the parsed rule and context of a revealed denial", async () => {
+		const provider = makeProvider([
+			makeCommittedLog(SENTINEL_A, 1n),
+			makeRevealedLog(SENTINEL_A, false, "R-4.6\nunknown target", 2n),
+		]);
+
+		const result = await loadSentinelVotes({ provider, ...commonParams });
+
+		expect(result).toEqual([{ sentinel: SENTINEL_A, state: "denied", rule: "R-4.6", context: "unknown target" }]);
+	});
+});
+
+describe("parseVoteReason", () => {
+	it.each([
+		["bare rule", false, "R-4.6", { rule: "R-4.6" }],
+		["rule with trailing newline only", false, "R-4.6\n", { rule: "R-4.6" }],
+		["rule and context", false, "R-4.6\nbad target", { rule: "R-4.6", context: "bad target" }],
+		["multi-line context", false, "R-12.10\na\n\nb", { rule: "R-12.10", context: "a\n\nb" }],
+		["approval with context", true, "looks fine", { context: "looks fine" }],
+		["approval whose text looks like a rule", true, "R-4.6", { context: "R-4.6" }],
+		["legacy free text denial", false, "destination is not blocklisted", { context: "destination is not blocklisted" }],
+		["rule-like first line with extra text", false, "R-4.6 extra\nmore", { context: "R-4.6 extra\nmore" }],
+		["empty denial", false, "", {}],
+		["empty approval", true, "", {}],
+	])("parses %s", (_, approved, reason, expected) => {
+		expect(parseVoteReason(approved, reason)).toEqual(expected);
 	});
 });
